@@ -239,53 +239,69 @@ class GeminiVisionExtractor:
         if hasattr(client, "models"):
             from google.genai import types
 
-            for attempt in range(3):
-                try:
-                    logger.info(f"Extracting receipt with Gemini model: {model_name} (attempt {attempt+1})")
+            fallback_models = [
+                model_name,
+                "gemini-3.8-flash",
+                "gemini-3.6-flash",
+                "gemini-3.5-flash",
+                "gemini-3.5-flash-lite",
+            ]
+            seen_models = set()
+            models_to_try = [m for m in fallback_models if m and not (m in seen_models or seen_models.add(m))]
 
-                    config_args = {
-                        "response_mime_type": "application/json",
-                        "response_schema": SingleInvoiceExtraction,
-                        "temperature": 0.1,
-                    }
-                    # Disable reasoning overhead on Gemini 3.7+ flash models for rapid OCR response
-                    if "3.7" in model_name or "reasoning" in model_name:
-                        try:
-                            config_args["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
-                        except Exception:
-                            pass
+            for current_model in models_to_try:
+                for attempt in range(2):
+                    try:
+                        logger.info(f"Extracting receipt with Gemini model: {current_model} (attempt {attempt+1})")
 
-                    def _call_model(m=model_name):
-                        return client.models.generate_content(
-                            model=m,
-                            contents=[
-                                types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
-                                prompt,
-                            ],
-                            config=types.GenerateContentConfig(**config_args),
-                        )
+                        config_args = {
+                            "response_mime_type": "application/json",
+                            "response_schema": SingleInvoiceExtraction,
+                            "temperature": 0.1,
+                        }
+                        # Disable reasoning overhead on Gemini 3.7+ flash models for rapid OCR response
+                        if "3.7" in current_model or "reasoning" in current_model:
+                            try:
+                                config_args["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+                            except Exception:
+                                pass
 
-                    response = await loop.run_in_executor(None, _call_model)
-                    if response and response.text:
-                        data = json.loads(response.text)
-                        return SingleInvoiceExtraction.model_validate(data)
-                    return SingleInvoiceExtraction(items=[])
+                        def _call_model(m=current_model):
+                            return client.models.generate_content(
+                                model=m,
+                                contents=[
+                                    types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+                                    prompt,
+                                ],
+                                config=types.GenerateContentConfig(**config_args),
+                            )
 
-                except Exception as e:
-                    last_error = e
-                    err_str = str(e)
-                    logger.warning(f"Gemini {model_name} attempt {attempt+1} failed: {err_str}")
+                        response = await loop.run_in_executor(None, _call_model)
+                        if response and response.text:
+                            data = json.loads(response.text)
+                            return SingleInvoiceExtraction.model_validate(data)
+                        return SingleInvoiceExtraction(items=[])
 
-                    if "API_KEY" in err_str.upper() or "PERMISSION_DENIED" in err_str.upper() or "UNAUTHENTICATED" in err_str.upper():
-                        raise VisionExtractionError(f"Clé Google Gemini invalide ou non autorisée : {err_str}")
+                    except Exception as e:
+                        last_error = e
+                        err_str = str(e)
+                        logger.warning(f"Gemini {current_model} attempt {attempt+1} failed: {err_str}")
 
-                    if "503" in err_str or "UNAVAILABLE" in err_str or "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
-                        wait_sec = 2 * (attempt + 1)
-                        logger.info(f"Gemini transient error, waiting {wait_sec}s...")
-                        await asyncio.sleep(wait_sec)
-                        continue
-                    else:
-                        break
+                        if "API_KEY" in err_str.upper() or "PERMISSION_DENIED" in err_str.upper() or "UNAUTHENTICATED" in err_str.upper():
+                            raise VisionExtractionError(f"Clé Google Gemini invalide ou non autorisée : {err_str}")
+
+                        if "503" in err_str or "UNAVAILABLE" in err_str or "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
+                            if attempt == 0:
+                                logger.info("Gemini transient error, waiting 2s...")
+                                await asyncio.sleep(2)
+                                continue
+                            logger.info(f"Model {current_model} unavailable, trying next fallback model...")
+                            break
+                        elif "404" in err_str or "NOT_FOUND" in err_str:
+                            logger.info(f"Model {current_model} not found, trying next fallback model...")
+                            break
+                        else:
+                            break
 
         err_msg = str(last_error)
         if "429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg:

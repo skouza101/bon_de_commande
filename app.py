@@ -1136,13 +1136,22 @@ async def test_ai_key(payload: Optional[TestKeyRequest] = None):
             content={"valid": False, "message": "Aucune clé Google Gemini fournie à tester."},
         )
 
-    candidate_ids = [settings.gemini_model, "gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash", "gemini-3.7-flash"]
+    candidate_ids = [
+        settings.gemini_model,
+        "gemini-4-hydrogen",
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+    ]
     # Deduplicate while preserving order
     seen_mods = set()
     unique_candidates = [m for m in candidate_ids if m and not (m in seen_mods or seen_mods.add(m))]
 
     working_model = None
     last_error = None
+    preferred_unavailable = False
     loop = asyncio.get_running_loop()
 
     try:
@@ -1160,8 +1169,12 @@ async def test_ai_key(payload: Optional[TestKeyRequest] = None):
                 res = await loop.run_in_executor(None, _probe)
                 if res and res.text:
                     working_model = mod
-                    settings.gemini_model = mod
-                    update_env_file({"GEMINI_MODEL": mod})
+                    settings.gemini_api_key = key_to_test
+                    env_updates = {"GEMINI_API_KEY": key_to_test}
+                    if not settings.gemini_model or not preferred_unavailable:
+                        settings.gemini_model = mod
+                        env_updates["GEMINI_MODEL"] = mod
+                    update_env_file(env_updates)
                     break
             except Exception as ex:
                 last_error = ex
@@ -1171,6 +1184,8 @@ async def test_ai_key(payload: Optional[TestKeyRequest] = None):
                         status_code=status.HTTP_400_BAD_REQUEST,
                         content={"valid": False, "message": f"Clé invalide : {err_str}"},
                     )
+                if mod == settings.gemini_model and ("503" in err_str or "UNAVAILABLE" in err_str):
+                    preferred_unavailable = True
                 continue
 
         if working_model:

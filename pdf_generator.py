@@ -300,13 +300,9 @@ class PDFGenerator:
 
             client_display = _reshape_arabic(invoice.client_name or "")
             client_address_display = _reshape_arabic(invoice.client_address or "")
-            trans_date_display = invoice.transaction_date or invoice.date_str
-            trans_status_display = invoice.transaction_status or "En attente"
 
             story.append(Paragraph(f"<b>Nom :</b> {client_display}", s_client_line))
             story.append(Paragraph(f"<b>Adresse :</b> {client_address_display}", s_client_line))
-            story.append(Paragraph(f"<b>Date de la transaction :</b> {trans_date_display}", s_client_line))
-            story.append(Paragraph(f"<b>Statut de la transaction :</b> {trans_status_display}", s_client_line))
 
             story.append(Spacer(1, 20))
 
